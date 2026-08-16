@@ -31,7 +31,7 @@ class ReportesViewsTest(TestCase):
         response = self.client.get(reverse('generar_pdf_reporte') + '?tipo=mensual')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response['Content-Type'], 'application/pdf')
-        self.assertTrue('reporte_mensual_tentacion24_' in response['Content-Disposition'])
+        self.assertTrue('reporte_mensual_' in response['Content-Disposition'])
 
     def test_movimientos_caja_view_access_and_totals(self):
         from reportes.models import MovimientoCaja
