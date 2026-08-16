@@ -108,15 +108,18 @@ def reportes(request):
     caja_inicial = caja_config.monto_inicial
     fecha_inicio_caja = caja_config.fecha_inicio_caja
 
-    ventas_caja = Venta.objects.filter(fecha__date__gte=fecha_inicio_caja).prefetch_related('detalles__producto')
+    ventas_caja = Venta.objects.filter(fecha__date__gte=fecha_inicio_caja, finalizada=True).prefetch_related('detalles__producto')
     compras_caja = Compra.objects.filter(fecha__date__gte=fecha_inicio_caja).prefetch_related('detalles__producto')
     compras_inversion = Compra.objects.filter(fecha__date__lt=fecha_inicio_caja).prefetch_related('detalles__producto')
+    movs_caja = MovimientoCaja.objects.filter(fecha__date__gte=fecha_inicio_caja)
 
     facturacion_caja = sum((v.total() for v in ventas_caja), Decimal('0.00'))
     compras_caja_monetario = sum((c.total() for c in compras_caja), Decimal('0.00'))
     inversion_inicial = sum((c.total() for c in compras_inversion), Decimal('0.00'))
+    mov_ingresos_caja = sum((m.monto for m in movs_caja if m.tipo == 'ingreso'), Decimal('0.00'))
+    mov_egresos_caja = sum((m.monto for m in movs_caja if m.tipo == 'egreso'), Decimal('0.00'))
 
-    saldo_caja = Decimal(str(caja_inicial)) + facturacion_caja - compras_caja_monetario
+    saldo_caja = Decimal(str(caja_inicial)) + facturacion_caja + mov_ingresos_caja - compras_caja_monetario - mov_egresos_caja
 
     meses_opciones = [{'numero': k, 'nombre': v} for k, v in MESES_NOMBRES.items()]
     anios_opciones = list(range(2025, ahora.year + 2))
@@ -319,7 +322,11 @@ def generar_pdf_reporte(request):
 
 @login_required
 def movimientos_caja(request):
-    periodo = request.GET.get('periodo', 'hoy').lower()
+    caja_config = ConfiguracionCaja.obtener_configuracion()
+    caja_inicial = caja_config.monto_inicial
+    fecha_inicio_caja = caja_config.fecha_inicio_caja
+
+    periodo = request.GET.get('periodo', 'acumulado').lower()
     filtro_metodo = request.GET.get('metodo_pago', 'todos').lower()
     fecha_inicio_raw = request.GET.get('fecha_inicio', '')
     fecha_fin_raw = request.GET.get('fecha_fin', '')
@@ -327,7 +334,10 @@ def movimientos_caja(request):
     ahora = timezone.localtime()
     hoy = timezone.localdate()
 
-    if periodo == 'ayer':
+    if periodo == 'hoy':
+        fecha_inicio_dt = timezone.make_aware(datetime.combine(hoy, datetime.min.time()))
+        fecha_fin_dt = timezone.make_aware(datetime.combine(hoy, datetime.max.time()))
+    elif periodo == 'ayer':
         fecha_inicio_dt = timezone.make_aware(datetime.combine(hoy - timedelta(days=1), datetime.min.time()))
         fecha_fin_dt = timezone.make_aware(datetime.combine(hoy - timedelta(days=1), datetime.max.time()))
     elif periodo == 'semana':
@@ -345,12 +355,13 @@ def movimientos_caja(request):
             fecha_inicio_dt = timezone.make_aware(datetime.combine(d_start, datetime.min.time()))
             fecha_fin_dt = timezone.make_aware(datetime.combine(d_end, datetime.max.time()))
         except ValueError:
-            fecha_inicio_dt = timezone.make_aware(datetime.combine(hoy, datetime.min.time()))
+            fecha_inicio_dt = timezone.make_aware(datetime.combine(fecha_inicio_caja, datetime.min.time()))
             fecha_fin_dt = timezone.make_aware(datetime.combine(hoy, datetime.max.time()))
-            periodo = 'hoy'
+            periodo = 'acumulado'
     else:
-        periodo = 'hoy'
-        fecha_inicio_dt = timezone.make_aware(datetime.combine(hoy, datetime.min.time()))
+        # Por defecto 'acumulado' desde fecha_inicio_caja (13/06/2026)
+        periodo = 'acumulado'
+        fecha_inicio_dt = timezone.make_aware(datetime.combine(fecha_inicio_caja, datetime.min.time()))
         fecha_fin_dt = timezone.make_aware(datetime.combine(hoy, datetime.max.time()))
 
     # Obtener registros del período
@@ -371,7 +382,7 @@ def movimientos_caja(request):
     mov_egreso_efectivo = sum((m.monto for m in movimientos_manuales if m.tipo == 'egreso' and m.metodo_pago == 'efectivo'), Decimal('0.00'))
     mov_egreso_transferencia = sum((m.monto for m in movimientos_manuales if m.tipo == 'egreso' and m.metodo_pago == 'transferencia'), Decimal('0.00'))
 
-    # Totales Consolidados
+    # Totales Consolidados del Período
     ingresos_efectivo = ventas_efectivo + mov_ingreso_efectivo
     ingresos_transferencia = ventas_transferencia + mov_ingreso_transferencia
     total_ingresos = ingresos_efectivo + ingresos_transferencia
@@ -380,9 +391,25 @@ def movimientos_caja(request):
     egresos_transferencia = compras_transferencia + mov_egreso_transferencia
     total_egresos = egresos_efectivo + egresos_transferencia
 
+    # Si es periodo acumulado desde inicio, incluir monto_inicial de caja
+    monto_inicial_aplicado = Decimal(str(caja_inicial)) if periodo == 'acumulado' else Decimal('0.00')
+    
     saldo_esperado_efectivo = ingresos_efectivo - egresos_efectivo
     saldo_esperado_transferencia = ingresos_transferencia - egresos_transferencia
-    saldo_total = saldo_esperado_efectivo + saldo_esperado_transferencia
+    saldo_total = monto_inicial_aplicado + total_ingresos - total_egresos
+
+    # También calculamos el Saldo Total Histórico Acumulado (siempre disponible para el arqueo)
+    fecha_inicio_caja_dt = timezone.make_aware(datetime.combine(fecha_inicio_caja, datetime.min.time()))
+    v_todas_caja = Venta.objects.filter(fecha__gte=fecha_inicio_caja_dt, finalizada=True)
+    c_todas_caja = Compra.objects.filter(fecha__gte=fecha_inicio_caja_dt)
+    m_todas_caja = MovimientoCaja.objects.filter(fecha__gte=fecha_inicio_caja_dt)
+
+    tot_v_caja = sum((v.total() for v in v_todas_caja), Decimal('0.00'))
+    tot_c_caja = sum((c.total() for c in c_todas_caja), Decimal('0.00'))
+    tot_mov_ing = sum((m.monto for m in m_todas_caja if m.tipo == 'ingreso'), Decimal('0.00'))
+    tot_mov_egr = sum((m.monto for m in m_todas_caja if m.tipo == 'egreso'), Decimal('0.00'))
+
+    saldo_historico_acumulado = Decimal(str(caja_inicial)) + tot_v_caja + tot_mov_ing - tot_c_caja - tot_mov_egr
 
     # Construcción de Timeline Unificada
     actividades = []
@@ -443,6 +470,8 @@ def movimientos_caja(request):
         'filtro_metodo': filtro_metodo,
         'fecha_inicio': fecha_inicio_raw or fecha_inicio_dt.strftime('%Y-%m-%d'),
         'fecha_fin': fecha_fin_raw or fecha_fin_dt.strftime('%Y-%m-%d'),
+        'fecha_inicio_caja': fecha_inicio_caja,
+        'caja_inicial': caja_inicial,
         
         'ventas_efectivo': ventas_efectivo,
         'ventas_transferencia': ventas_transferencia,
@@ -465,6 +494,7 @@ def movimientos_caja(request):
         'saldo_esperado_efectivo': saldo_esperado_efectivo,
         'saldo_esperado_transferencia': saldo_esperado_transferencia,
         'saldo_total': saldo_total,
+        'saldo_historico_acumulado': saldo_historico_acumulado,
 
         'actividades': actividades,
         'categorias_choices': MovimientoCaja.CATEGORIA_CHOICES

@@ -50,8 +50,8 @@ class ReportesViewsTest(TestCase):
 
         response = self.client.get(reverse('movimientos_caja'))
         self.assertEqual(response.status_code, 200)
-        self.assertIn('saldo_esperado_efectivo', response.context)
-        self.assertEqual(response.context['saldo_esperado_efectivo'], Decimal('5000.00'))
+        self.assertIn('saldo_historico_acumulado', response.context)
+        self.assertEqual(response.context['saldo_historico_acumulado'], Decimal('5000.00'))
 
     def test_registrar_movimiento_caja_manual(self):
         from reportes.models import MovimientoCaja

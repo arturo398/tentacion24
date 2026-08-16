@@ -8,6 +8,7 @@ from .models import Producto, PresentacionProducto, Combo, ElementoCombo, Config
 from .forms import ProductoForm, PresentacionProductoForm, ComboForm
 from compras.models import Compra
 from ventas.models import Venta
+from reportes.models import MovimientoCaja
 from django.db.models import Q, F
 from django.utils import timezone
 from datetime import datetime, timedelta
@@ -237,17 +238,19 @@ def dashboard(request):
     caja_inicial = caja_config.monto_inicial
     fecha_inicio_caja = caja_config.fecha_inicio_caja
 
-    # Pre-cargar todas las relaciones de una sola vez para optimizar rendimiento (evitar N+1 queries)
+    # Pre-cargar todas las relaciones de una sola vez para optimizar rendimiento
     ventas_todas = list(Venta.objects.prefetch_related('detalles__producto'))
     compras_todas = list(Compra.objects.prefetch_related('detalles__producto'))
+    movimientos_todos = list(MovimientoCaja.objects.all())
 
     # Filtrar en memoria para evitar llamadas redundantes a la base de datos
-    ventas_caja = [v for v in ventas_todas if v.fecha.date() >= fecha_inicio_caja]
+    ventas_caja = [v for v in ventas_todas if v.fecha.date() >= fecha_inicio_caja and v.finalizada]
     compras_caja = [c for c in compras_todas if c.fecha.date() >= fecha_inicio_caja]
     compras_inversion = [c for c in compras_todas if c.fecha.date() < fecha_inicio_caja]
+    movimientos_caja = [m for m in movimientos_todos if m.fecha.date() >= fecha_inicio_caja]
 
-    facturacion_total = sum((venta.total() for venta in ventas_todas), Decimal('0.00'))
-    ganancia_total = sum((venta.ganancia() for venta in ventas_todas), Decimal('0.00'))
+    facturacion_total = sum((venta.total() for venta in ventas_todas if venta.finalizada), Decimal('0.00'))
+    ganancia_total = sum((venta.ganancia() for venta in ventas_todas if venta.finalizada), Decimal('0.00'))
     compras_total_monetario = sum((compra.total() for compra in compras_todas), Decimal('0.00'))
 
     # Flujo de caja exclusivo desde fecha_inicio_caja
@@ -255,8 +258,11 @@ def dashboard(request):
     compras_caja_monetario = sum((c.total() for c in compras_caja), Decimal('0.00'))
     inversion_inicial = sum((c.total() for c in compras_inversion), Decimal('0.00'))
 
-    # Saldo Neto en Caja = Caja Inicial Adicional + Ventas (desde inicio) - Compras Operativas (desde inicio)
-    saldo_caja = Decimal(str(caja_inicial)) + facturacion_caja - compras_caja_monetario
+    mov_ingresos_caja = sum((m.monto for m in movimientos_caja if m.tipo == 'ingreso'), Decimal('0.00'))
+    mov_egresos_caja = sum((m.monto for m in movimientos_caja if m.tipo == 'egreso'), Decimal('0.00'))
+
+    # Dinero Disponible Total = Caja Inicial + Ventas + Ingresos Manuales - Compras - Egresos Manuales
+    saldo_caja = Decimal(str(caja_inicial)) + facturacion_caja + mov_ingresos_caja - compras_caja_monetario - mov_egresos_caja
 
     ultimas_ventas = Venta.objects.order_by('-fecha')[:5]
 
@@ -274,6 +280,8 @@ def dashboard(request):
         'fecha_inicio_caja': fecha_inicio_caja,
         'facturacion_caja': facturacion_caja,
         'compras_caja_monetario': compras_caja_monetario,
+        'mov_ingresos_caja': mov_ingresos_caja,
+        'mov_egresos_caja': mov_egresos_caja,
         'inversion_inicial': inversion_inicial,
         'saldo_caja': saldo_caja,
     }

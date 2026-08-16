@@ -88,7 +88,7 @@ Dashboard - Tentación 24
                 <div class="card-body p-1">
                     <div class="d-flex justify-content-between align-items-center mb-1">
                         <h6 class="text-primary text-uppercase fw-bold mb-0" style="color: #9d4edd !important;">
-                            <i class="bi bi-piggy-bank me-1"></i> Saldo en Caja
+                            <i class="bi bi-piggy-bank me-1"></i> Dinero Disponible Total
                         </h6>
                         {% if es_admin %}
                         <button type="button" class="btn btn-sm btn-link p-0 text-primary" data-bs-toggle="modal" data-bs-target="#modalCajaInicial" title="Configurar Control de Caja">
@@ -99,7 +99,7 @@ Dashboard - Tentación 24
                     <h2 class="fw-black mb-0 {% if saldo_caja >= 0 %}text-primary{% else %}text-danger{% endif %}" style="{% if saldo_caja >= 0 %}color: #a855f7 !important;{% endif %}">
                         ${{ saldo_caja }}
                     </h2>
-                    <small class="text-secondary opacity-75">Desde {{ fecha_inicio_caja|date:"d/m/Y" }}</small>
+                    <small class="text-secondary opacity-75">Acumulado desde {{ fecha_inicio_caja|date:"d/m/Y" }}</small>
                 </div>
             </div>
         </div>
