@@ -1,13 +1,14 @@
 import io
-from datetime import timedelta
+from datetime import timedelta, datetime
 from decimal import Decimal
 from django.contrib.auth.models import User
 from django.contrib.auth.decorators import login_required
-from django.shortcuts import render, redirect
+from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
 from ventas.models import Venta, DetalleVenta
 from compras.models import Compra
 from inventario.models import ConfiguracionCaja
+from .models import MovimientoCaja
 from django.utils import timezone
 from django.db.models import Sum
 from django.http import HttpResponse
@@ -314,4 +315,202 @@ def generar_pdf_reporte(request):
     response = HttpResponse(buffer.getvalue(), content_type='application/pdf')
     response['Content-Disposition'] = f'attachment; filename="{nombre_archivo}"'
     return response
+
+
+@login_required
+def movimientos_caja(request):
+    periodo = request.GET.get('periodo', 'hoy').lower()
+    filtro_metodo = request.GET.get('metodo_pago', 'todos').lower()
+    fecha_inicio_raw = request.GET.get('fecha_inicio', '')
+    fecha_fin_raw = request.GET.get('fecha_fin', '')
+
+    ahora = timezone.localtime()
+    hoy = timezone.localdate()
+
+    if periodo == 'ayer':
+        fecha_inicio_dt = timezone.make_aware(datetime.combine(hoy - timedelta(days=1), datetime.min.time()))
+        fecha_fin_dt = timezone.make_aware(datetime.combine(hoy - timedelta(days=1), datetime.max.time()))
+    elif periodo == 'semana':
+        lunes_actual = hoy - timedelta(days=hoy.weekday())
+        fecha_inicio_dt = timezone.make_aware(datetime.combine(lunes_actual, datetime.min.time()))
+        fecha_fin_dt = timezone.make_aware(datetime.combine(hoy, datetime.max.time()))
+    elif periodo == 'mes':
+        inicio_mes = hoy.replace(day=1)
+        fecha_inicio_dt = timezone.make_aware(datetime.combine(inicio_mes, datetime.min.time()))
+        fecha_fin_dt = timezone.make_aware(datetime.combine(hoy, datetime.max.time()))
+    elif periodo == 'personalizado' and fecha_inicio_raw and fecha_fin_raw:
+        try:
+            d_start = datetime.strptime(fecha_inicio_raw, '%Y-%m-%d').date()
+            d_end = datetime.strptime(fecha_fin_raw, '%Y-%m-%d').date()
+            fecha_inicio_dt = timezone.make_aware(datetime.combine(d_start, datetime.min.time()))
+            fecha_fin_dt = timezone.make_aware(datetime.combine(d_end, datetime.max.time()))
+        except ValueError:
+            fecha_inicio_dt = timezone.make_aware(datetime.combine(hoy, datetime.min.time()))
+            fecha_fin_dt = timezone.make_aware(datetime.combine(hoy, datetime.max.time()))
+            periodo = 'hoy'
+    else:
+        periodo = 'hoy'
+        fecha_inicio_dt = timezone.make_aware(datetime.combine(hoy, datetime.min.time()))
+        fecha_fin_dt = timezone.make_aware(datetime.combine(hoy, datetime.max.time()))
+
+    # Obtener registros del período
+    ventas = Venta.objects.filter(fecha__gte=fecha_inicio_dt, fecha__lte=fecha_fin_dt, finalizada=True).select_related('vendedor')
+    compras = Compra.objects.filter(fecha__gte=fecha_inicio_dt, fecha__lte=fecha_fin_dt)
+    movimientos_manuales = MovimientoCaja.objects.filter(fecha__gte=fecha_inicio_dt, fecha__lte=fecha_fin_dt).select_related('usuario')
+
+    # Cálculos por método de pago
+    ventas_efectivo = sum((v.total() for v in ventas if v.metodo_pago == 'efectivo'), Decimal('0.00'))
+    ventas_transferencia = sum((v.total() for v in ventas if v.metodo_pago == 'transferencia'), Decimal('0.00'))
+
+    compras_efectivo = sum((c.total() for c in compras if getattr(c, 'metodo_pago', 'efectivo') == 'efectivo'), Decimal('0.00'))
+    compras_transferencia = sum((c.total() for c in compras if getattr(c, 'metodo_pago', 'efectivo') == 'transferencia'), Decimal('0.00'))
+
+    mov_ingreso_efectivo = sum((m.monto for m in movimientos_manuales if m.tipo == 'ingreso' and m.metodo_pago == 'efectivo'), Decimal('0.00'))
+    mov_ingreso_transferencia = sum((m.monto for m in movimientos_manuales if m.tipo == 'ingreso' and m.metodo_pago == 'transferencia'), Decimal('0.00'))
+
+    mov_egreso_efectivo = sum((m.monto for m in movimientos_manuales if m.tipo == 'egreso' and m.metodo_pago == 'efectivo'), Decimal('0.00'))
+    mov_egreso_transferencia = sum((m.monto for m in movimientos_manuales if m.tipo == 'egreso' and m.metodo_pago == 'transferencia'), Decimal('0.00'))
+
+    # Totales Consolidados
+    ingresos_efectivo = ventas_efectivo + mov_ingreso_efectivo
+    ingresos_transferencia = ventas_transferencia + mov_ingreso_transferencia
+    total_ingresos = ingresos_efectivo + ingresos_transferencia
+
+    egresos_efectivo = compras_efectivo + mov_egreso_efectivo
+    egresos_transferencia = compras_transferencia + mov_egreso_transferencia
+    total_egresos = egresos_efectivo + egresos_transferencia
+
+    saldo_esperado_efectivo = ingresos_efectivo - egresos_efectivo
+    saldo_esperado_transferencia = ingresos_transferencia - egresos_transferencia
+    saldo_total = saldo_esperado_efectivo + saldo_esperado_transferencia
+
+    # Construcción de Timeline Unificada
+    actividades = []
+
+    for v in ventas:
+        if filtro_metodo != 'todos' and v.metodo_pago != filtro_metodo:
+            continue
+        actividades.append({
+            'fecha': v.fecha,
+            'tipo': 'ingreso',
+            'origen': 'Venta',
+            'ref': f"Venta #{v.id}",
+            'descripcion': f"Cliente: {v.cliente}",
+            'metodo_pago': v.metodo_pago,
+            'monto': v.total(),
+            'usuario': v.vendedor.username if v.vendedor else 'Sistema',
+            'es_manual': False,
+            'id': v.id
+        })
+
+    for c in compras:
+        m_pago = getattr(c, 'metodo_pago', 'efectivo')
+        if filtro_metodo != 'todos' and m_pago != filtro_metodo:
+            continue
+        actividades.append({
+            'fecha': c.fecha,
+            'tipo': 'egreso',
+            'origen': 'Compra',
+            'ref': f"Compra #{c.id}",
+            'descripcion': f"Proveedor: {c.proveedor}",
+            'metodo_pago': m_pago,
+            'monto': c.total(),
+            'usuario': 'Administrador',
+            'es_manual': False,
+            'id': c.id
+        })
+
+    for m in movimientos_manuales:
+        if filtro_metodo != 'todos' and m.metodo_pago != filtro_metodo:
+            continue
+        actividades.append({
+            'fecha': m.fecha,
+            'tipo': m.tipo,
+            'origen': 'Manual',
+            'ref': m.get_categoria_display(),
+            'descripcion': m.descripcion or 'Movimiento de caja manual',
+            'metodo_pago': m.metodo_pago,
+            'monto': m.monto,
+            'usuario': m.usuario.username if m.usuario else 'Sistema',
+            'es_manual': True,
+            'id': m.id
+        })
+
+    actividades.sort(key=lambda x: x['fecha'], reverse=True)
+
+    contexto = {
+        'periodo': periodo,
+        'filtro_metodo': filtro_metodo,
+        'fecha_inicio': fecha_inicio_raw or fecha_inicio_dt.strftime('%Y-%m-%d'),
+        'fecha_fin': fecha_fin_raw or fecha_fin_dt.strftime('%Y-%m-%d'),
+        
+        'ventas_efectivo': ventas_efectivo,
+        'ventas_transferencia': ventas_transferencia,
+        'compras_efectivo': compras_efectivo,
+        'compras_transferencia': compras_transferencia,
+
+        'mov_ingreso_efectivo': mov_ingreso_efectivo,
+        'mov_ingreso_transferencia': mov_ingreso_transferencia,
+        'mov_egreso_efectivo': mov_egreso_efectivo,
+        'mov_egreso_transferencia': mov_egreso_transferencia,
+
+        'ingresos_efectivo': ingresos_efectivo,
+        'ingresos_transferencia': ingresos_transferencia,
+        'total_ingresos': total_ingresos,
+
+        'egresos_efectivo': egresos_efectivo,
+        'egresos_transferencia': egresos_transferencia,
+        'total_egresos': total_egresos,
+
+        'saldo_esperado_efectivo': saldo_esperado_efectivo,
+        'saldo_esperado_transferencia': saldo_esperado_transferencia,
+        'saldo_total': saldo_total,
+
+        'actividades': actividades,
+        'categorias_choices': MovimientoCaja.CATEGORIA_CHOICES
+    }
+
+    return render(request, 'reportes/caja.html', contexto)
+
+
+@login_required
+def registrar_movimiento_caja(request):
+    if request.method == 'POST':
+        tipo = request.POST.get('tipo')
+        monto_raw = request.POST.get('monto')
+        metodo_pago = request.POST.get('metodo_pago', 'efectivo')
+        categoria = request.POST.get('categoria', 'otro')
+        descripcion = request.POST.get('descripcion', '').strip()
+
+        try:
+            monto = Decimal(monto_raw)
+            if monto <= 0:
+                raise ValueError("El monto debe ser mayor a 0.")
+
+            MovimientoCaja.objects.create(
+                tipo=tipo,
+                monto=monto,
+                metodo_pago=metodo_pago,
+                categoria=categoria,
+                descripcion=descripcion,
+                usuario=request.user
+            )
+            messages.success(request, f"Movimiento de caja registrado correctamente (${monto:.2f}).")
+        except Exception as e:
+            messages.error(request, f"Error al registrar movimiento: {str(e)}")
+
+    return redirect('movimientos_caja')
+
+
+@login_required
+def eliminar_movimiento_caja(request, movimiento_id):
+    if not request.user.is_superuser:
+        messages.error(request, "Solo los administradores pueden eliminar movimientos manuales de caja.")
+        return redirect('movimientos_caja')
+
+    mov = get_object_or_404(MovimientoCaja, id=movimiento_id)
+    mov.delete()
+    messages.success(request, "Movimiento manual eliminado correctamente.")
+    return redirect('movimientos_caja')
+
 

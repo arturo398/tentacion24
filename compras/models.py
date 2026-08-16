@@ -4,7 +4,17 @@ from inventario.models import Producto
 
 # Create your models here.
 class Compra(models.Model):
+    METODOS_PAGO = [
+        ('efectivo', 'Efectivo'),
+        ('transferencia', 'Transferencia'),
+    ]
+
     proveedor = models.CharField(max_length=100)
+    metodo_pago = models.CharField(
+        max_length=20,
+        choices=METODOS_PAGO,
+        default='efectivo'
+    )
     valor_envio = models.DecimalField(
         max_digits=10,
         decimal_places=2,
