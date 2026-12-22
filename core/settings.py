@@ -25,16 +25,22 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.environ.get('SECRET_KEY', 'django-insecure-uvzuzf)y)zc71yiz3wp8zkk-j70wsbpmg^)mt3&_%6qy5vmvx!')
+SECRET_KEY = os.environ.get('SECRET_KEY')
+if not SECRET_KEY:
+    # Sin SECRET_KEY en el entorno se genera una temporal (las sesiones se
+    # reinician en cada arranque). En producción definila en Render.
+    import warnings
+    from django.core.management.utils import get_random_secret_key
+    warnings.warn('SECRET_KEY no definida: usando una clave temporal.')
+    SECRET_KEY = get_random_secret_key()
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get('DEBUG', 'True').lower() in ('true', '1', 'yes', 't')
+DEBUG = os.environ.get('DEBUG', 'False').lower() in ('true', '1', 'yes', 't')
 
 ALLOWED_HOSTS = ['127.0.0.1', 'localhost']
 RENDER_EXTERNAL_HOSTNAME = os.environ.get('RENDER_EXTERNAL_HOSTNAME')
 if RENDER_EXTERNAL_HOSTNAME:
     ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
-ALLOWED_HOSTS.append('*')
 
 
 # Application definition
